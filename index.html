@@ -73,6 +73,7 @@ canvas{display:block;width:100%;height:min(52vh,420px)}
 <div class="card">
 <p><strong>Nasıl oynanır</strong></p>
 <p>1. Sessiz bir yerde ol. Kulaklık şart değil.</p>
+<p>Her turda: <strong>4 tık sayım → örnek → 4 tık sayım → sen</strong>. Sayımın ardından gelen tıkta gir.</p>
 <p>2. Mikrofona izin ver.</p>
 <p>3. Rahat bir "aaa" sesiyle ses aralığını ölç.</p>
 </div>
@@ -164,6 +165,19 @@ function tone(m,t0,dur){
  g.gain.setValueAtTime(0,t0); g.gain.linearRampToValueAtTime(.35,t0+.02);
  g.gain.setTargetAtTime(.22,t0+.05,.15); g.gain.setTargetAtTime(0,t0+dur-.06,.03);
  o1.start(t0); o2.start(t0); o1.stop(t0+dur+.2); o2.stop(t0+dur+.2);
+ return [o1,o2];
+}
+let noiseBuf=null;
+function click(t0,accent){
+ if(!noiseBuf){
+  noiseBuf=ac.createBuffer(1,Math.floor(ac.sampleRate*.03),ac.sampleRate);
+  const d=noiseBuf.getChannelData(0); for(let i=0;i<d.length;i++) d[i]=(Math.random()*2-1)*Math.pow(1-i/d.length,3);
+ }
+ const s=ac.createBufferSource(), bp=ac.createBiquadFilter(), g=ac.createGain();
+ s.buffer=noiseBuf; bp.type='bandpass'; bp.frequency.value=accent?2600:1700; bp.Q.value=4;
+ g.gain.value=accent?.9:.55;
+ s.connect(bp); bp.connect(g); g.connect(ac.destination); s.start(t0);
+ return [s];
 }
 
 /* ---------- perde algılama (YIN) ---------- */
@@ -283,23 +297,38 @@ function timing(){
  const dur=save.tempo==='slow'?1.3:.8, gap=.12;
  return {dur,gap,total:G.notes.length*(dur+gap)};
 }
+const COUNT=4;
+function stopAll(){ (G?.srcs||[]).forEach(s=>{try{s.stop()}catch(e){}}); if(G) G.srcs=[] }
 function listen(){
- const {dur,gap,total}=timing();
- G.phase='listen'; G.trail=[];
- const t0=ac.currentTime+.25;
- G.notes.forEach((m,i)=>tone(m,t0+i*(dur+gap),dur));
- G.t0=t0; G.total=total;
- $('st').textContent='Dinle'; $('hint').textContent='';
+ const {dur,gap,total}=timing(), beat=dur+gap, n=G.notes.length;
+ stopAll(); G.srcs=[];
+ G.phase='listen'; G.trail=[]; G.total=total; G.beat=beat;
+ const c0=ac.currentTime+.3, t0=c0+COUNT*beat, s0=t0+(n+COUNT)*beat;
+ const add=a=>G.srcs.push(...a);
+ for(let k=0;k<COUNT;k++) add(click(c0+k*beat,k===0));        // dinleme öncesi sayım
+ G.notes.forEach((m,i)=>{ add(tone(m,t0+i*beat,dur)); add(click(t0+i*beat,i===0)) });
+ for(let k=0;k<COUNT;k++) add(click(t0+(n+k)*beat,k===0));    // senin sıran: sayım
+ for(let i=0;i<n;i++) add(click(s0+i*beat,i===0));             // söylerken her notada tık
+ G.t0=t0; G.singT0=s0; G.listenEnd=t0+n*beat;
+ $('st').textContent=''; $('hint').textContent='';
  loop();
- setTimeout(()=>{ if(G&&G.phase==='listen') ready() },(total+.35)*1000);
-}
-function ready(){
- G.phase='ready'; $('st').textContent='Şimdi sen!';
- setTimeout(()=>{ if(!G||G.phase!=='ready') return; G.phase='sing'; G.t0=ac.currentTime; G.trail=[] },700);
 }
 function loop(){
  if(!G||!screenOn('play')) return;
- const t=ac.currentTime-G.t0, {dur,gap}=timing();
+ const now=ac.currentTime, {dur,gap}=timing();
+ if(G.phase==='listen'&&now>=G.listenEnd){ G.phase='ready' }
+ if(G.phase==='ready'&&now>=G.singT0){ G.phase='sing'; G.t0=G.singT0; G.trail=[] }
+ const t=now-G.t0;
+ if(G.phase==='listen'){
+  if(t<0){ $('st').textContent='Dinle · '+Math.ceil(-t/G.beat); $('hint').textContent='Önce sayım, sonra örnek'; $('hint').style.color='var(--mute)' }
+  else { $('st').textContent='Dinle'; $('hint').textContent='' }
+ }
+ if(G.phase==='ready'){
+  const left=Math.ceil((G.singT0-now)/G.beat);
+  $('st').textContent='Senin sıran · '+left;
+  $('hint').textContent=left===1?'Sonraki tıkta gir!':'Sayımı dinle'; $('hint').style.color='var(--tgt)';
+ }
+ if(G.phase==='sing') $('st').textContent='Söyle!';
  if(G.phase==='sing'){
   const p=pitch();
   const idx=Math.floor(t/(dur+gap)), inNote=idx<G.notes.length&&(t-idx*(dur+gap))<dur;
@@ -354,7 +383,7 @@ function finishRound(){
 }
 $('b-again').addEventListener('click',()=>{ if(G&&G.phase==='result'){ G.scores.pop(); $('res').innerHTML=''; $('play-btns').style.visibility='hidden'; listen() } });
 $('b-next').addEventListener('click',()=>{ if(!G) return; G.round>=ROUNDS?done():nextRound() });
-$('b-quit').addEventListener('click',()=>{ G=null; menu() });
+$('b-quit').addEventListener('click',()=>{ stopAll(); G=null; menu() });
 function done(){
  const avg=Math.round(G.scores.reduce((a,b)=>a+b,0)/G.scores.length), i=G.lv;
  if(avg>save.best[i]){save.best[i]=avg; store()}
